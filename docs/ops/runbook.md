@@ -170,5 +170,5 @@ never written to the repo and never echoed.
   run (watch Actions or add a notification on the `refresh` workflow).
 - Vercel CLI / API behaviour can change; the CLI is version-pinned
   (`vercel@39.1.3`) to limit drift.
-- The `/lookup` page check in `qa_live.py` is intentionally lenient until
-  Agent G's route lands (skips on 404). Re-tighten it once `/lookup` is live.
+- The shipped `/lookup` route must return HTTP 200. Any other status, missing
+  response, or request error fails the lookup check in `qa_live.py`.
