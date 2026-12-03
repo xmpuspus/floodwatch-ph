@@ -574,18 +574,17 @@ def _check_v13_cinematic(pg, base: str, csp_errs: list[str]) -> None:
 
 
 def _check_lookup_page(pg, base: str) -> None:
-    """Agent G is adding /lookup in parallel. Skip gracefully if it 404s so
-    this QA does not break before G/D land; the orchestrator confirms later."""
+    """Require the shipped lookup route to return HTTP 200."""
+    name = "/lookup page HTTP200"
     try:
-        r = pg.request.get(base + "/lookup")
-        if not r or r.status == 404:
-            check("/lookup page (Agent G, optional until landed)", True,
-                  "route not present yet — skipped gracefully")
-            return
-        check("/lookup page HTTP200", r.status == 200, str(r.status))
-    except Exception as e:  # noqa: BLE001
-        check("/lookup page (Agent G, optional until landed)", True,
-              f"skipped: {repr(e)[:80]}")
+        response = pg.request.get(base + "/lookup")
+    except Exception as exc:
+        check(name, False, f"request failed: {type(exc).__name__}")
+        return
+    if response is None:
+        check(name, False, "no response")
+        return
+    check(name, response.status == 200, f"HTTP {response.status}")
 
 
 # The destination thesis, verbatim from AccountabilitySurface.astro (THESIS).
