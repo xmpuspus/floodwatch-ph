@@ -81,7 +81,9 @@ _meta {
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import random
 import sys
 import time
@@ -150,10 +152,13 @@ out body geom;
 """.strip()
 
 
+class OverpassUnavailable(RuntimeError):
+    """All attempts failed with a transient upstream status or timeout."""
+
+
 def _fetch_overpass(bbox: list[float]) -> dict:
     """Fetch road ways from Overpass with backoff+jitter across mirrors."""
     query = _overpass_query(bbox)
-    last_err: Exception | None = None
     attempts = 4
     for i in range(attempts):
         endpoint = OVERPASS_ENDPOINTS[i % len(OVERPASS_ENDPOINTS)]
@@ -163,23 +168,21 @@ def _fetch_overpass(bbox: list[float]) -> dict:
                 headers={"User-Agent": "FloodWatch.PH/1.0 road-exposure"},
                 timeout=180,
             )
+        except requests.Timeout:
+            reason = "request timed out"
+        else:
             if r.status_code == 200:
                 js = r.json()
-                if js.get("elements"):
-                    return js
-                raise RuntimeError("Overpass returned 0 road elements")
-            raise RuntimeError(f"Overpass HTTP {r.status_code} from {endpoint}")
-        except Exception as exc:  # noqa: BLE001 -- retried and re-raised loudly
-            last_err = exc
-            wait = (2 ** i) + random.uniform(0, 1.5)
-            print(f"[road] Overpass attempt {i + 1}/{attempts} via {endpoint} "
-                  f"failed: {exc} -- retrying in {wait:.1f}s", file=sys.stderr)
-            time.sleep(wait)
-    raise RuntimeError(
-        f"Overpass unreachable after {attempts} attempts (last: {last_err}). "
-        "Refusing to emit a fake/empty road file. Re-run when Overpass is up "
-        "or supply a populated pipeline/_osm_roads_cache.geojson."
-    )
+                if js.get("remark") or not isinstance(js.get("elements"), list) or not js["elements"]:
+                    raise ValueError("Incomplete or malformed Overpass response")
+                return js
+            if r.status_code not in {429, 502, 503, 504}:
+                raise RuntimeError(f"Overpass HTTP {r.status_code}")
+            reason = f"HTTP {r.status_code}"
+        print(f"[road] attempt {i + 1}/{attempts}: {reason}", file=sys.stderr)
+        if i + 1 < attempts:
+            time.sleep(2 ** i + random.uniform(0, 1.5))
+    raise OverpassUnavailable(f"Overpass unavailable after {attempts} attempts: {reason}")
 
 
 def _overpass_to_features(js: dict) -> list[dict]:
@@ -187,12 +190,17 @@ def _overpass_to_features(js: dict) -> list[dict]:
     feats = []
     for el in js.get("elements", []):
         if el.get("type") != "way":
-            continue
+            raise ValueError("Unexpected non-way Overpass element")
         geom = el.get("geometry") or []
         if len(geom) < 2:
-            continue
+            raise ValueError("Incomplete Overpass way geometry")
         coords = [[p["lon"], p["lat"]] for p in geom]
-        tags = el.get("tags", {})
+        if any(type(v) not in (int, float) or not math.isfinite(v) or abs(v) > limit
+               for point in coords for v, limit in zip(point, (180, 90))):
+            raise ValueError("Invalid Overpass coordinates")
+        tags = el["tags"]
+        if not isinstance(tags.get("highway"), str) or not tags["highway"]:
+            raise ValueError("Missing Overpass highway tag")
         feats.append({
             "type": "Feature",
             "geometry": {"type": "LineString", "coordinates": coords},
@@ -252,7 +260,8 @@ def _classify(ref: str, name: str) -> tuple[str, str, bool]:
 
 
 def run(refresh_osm: bool = False) -> int:
-    flood = json.loads(FLOOD_PATH.read_text())
+    flood_bytes = FLOOD_PATH.read_bytes()
+    flood = json.loads(flood_bytes)
     fmeta = flood.get("_meta", {})
     scan_status = fmeta.get("scan_status", "no_usable_pass")
     as_of = fmeta.get("as_of")
@@ -393,6 +402,7 @@ def run(refresh_osm: bool = False) -> int:
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                           time.gmtime()),
             "as_of": as_of,
+            "flood_sha256": hashlib.sha256(flood_bytes).hexdigest(),
             "scan_status": scan_status,
             "source": "OpenStreetMap (Overpass) ∩ Sentinel-1 observed "
             "extent",

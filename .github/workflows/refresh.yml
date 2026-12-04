@@ -92,7 +92,7 @@ jobs:
 
       - name: Regenerate expressway exposure — road_flood_exposure
         if: ${{ inputs.skip_regen != true }}
-        run: python pipeline/road_exposure.py --refresh-osm
+        run: python -m scripts.refresh_road_pair
 
       - name: Pre-deploy GATE (block garbage, allow honest-empty)
         run: python scripts/gate_realtime.py
@@ -108,7 +108,7 @@ jobs:
         run: |
           git config user.name "floodwatch-refresh[bot]"
           git config user.email "215369057+floodwatch-refresh@users.noreply.github.com"
-          git add site/public/data/*.geojson site/public/data/*.json
+          git add -- site/public/data/{flood_latest.geojson,flood_latest_meta.json,road_flood_exposure.geojson,current_risk.geojson}
           if git diff --cached --quiet; then
             echo "No data changes this run — nothing to deploy (expected on a no-new-pass day)."
             exit 0

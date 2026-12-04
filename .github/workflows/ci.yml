@@ -106,10 +106,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            pipeline/requirements.txt
       - name: Install
         run: |
           pip install -r requirements.txt
-          pip install pytest
+          pip install -c pipeline/requirements.txt pytest pyproj requests
+      - name: Run offline road refresh regressions
+        run: python -m pytest tests/test_refresh_road_pair.py -q
       - name: Run unit tests
-        run: pytest tests/ -q
+        run: pytest tests/ -q --ignore=tests/test_refresh_road_pair.py
