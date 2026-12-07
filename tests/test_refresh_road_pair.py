@@ -4,6 +4,7 @@ import hashlib
 import json
 import runpy
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -115,7 +116,40 @@ def test_terminal_response_after_transient_blocks(data):
     assert road.FLOOD_PATH.read_bytes() == before
 
 
-def test_outage_preserves_published_pair(data):
+def undecodable_response():
+    response = road.requests.Response()
+    response.status_code = 200
+    response._content = b"{"
+    return response
+
+
+def test_decode_failure_recovers_on_next_mirror(data):
+    post = road.requests.post
+    post.reset_mock()
+    post.side_effect = [undecodable_response(), post.return_value]
+    refresh.main()
+    assert [call.args[0] for call in post.call_args_list] == road.OVERPASS_ENDPOINTS[:2]
+    assert json.loads(road.OUT_PATH.read_bytes())["_meta"]["flood_sha256"] == hashlib.sha256(
+        road.FLOOD_PATH.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("payload", [
+    {"remark": "partial", "elements": [{}]},
+    {"elements": {}},
+    {"elements": [{"type": "way", "geometry": []}]},
+])
+def test_decoded_invalid_payload_after_decode_failure_blocks(data, payload):
+    post = road.requests.post
+    post.reset_mock()
+    post.side_effect = [undecodable_response(), Mock(status_code=200, json=lambda: payload)]
+    before = road.FLOOD_PATH.read_bytes()
+    with pytest.raises(ValueError):
+        refresh.main()
+    assert post.call_count == 2
+    assert road.FLOOD_PATH.read_bytes() == before
+
+
+def test_outage_preserves_published_pair(data, monkeypatch):
     source = Path(__file__).resolve().parents[1] / "site/public/data"
     baseline = {name: (source / name).read_bytes() for name in PAIR}
     for name, raw in baseline.items():
@@ -126,7 +160,14 @@ def test_outage_preserves_published_pair(data):
     changed["_meta"]["s1_scene_ids"] = ["different-same-date-fixture"]
     road.FLOOD_PATH.write_text(json.dumps(changed))
     (data / refresh.META).write_text(json.dumps(changed["_meta"]))
-    road.requests.post.return_value = Mock(status_code=502)
-    refresh.main()
+    rain = (data / refresh.RAIN).read_bytes()
+    post = road.requests.post
+    post.reset_mock()
+    post.side_effect = [Mock(status_code=502)] + [undecodable_response() for _ in range(3)]
+    monkeypatch.delitem(sys.modules, refresh.__name__)
+    runpy.run_module(refresh.__name__, run_name="__main__")
+    assert post.call_count == 4
+    assert (data / refresh.RAIN).read_bytes() == rain
+    refresh.validate_rain(data)
     assert git(data, "diff", "--name-only").decode().splitlines() == [refresh.RAIN]
     assert all((data / name).read_bytes() == raw for name, raw in baseline.items())

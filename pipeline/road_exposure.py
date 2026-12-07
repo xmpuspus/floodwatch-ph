@@ -153,7 +153,7 @@ out body geom;
 
 
 class OverpassUnavailable(RuntimeError):
-    """All attempts failed with a transient upstream status or timeout."""
+    """All attempts failed with a retryable upstream failure."""
 
 
 def _fetch_overpass(bbox: list[float]) -> dict:
@@ -172,13 +172,18 @@ def _fetch_overpass(bbox: list[float]) -> dict:
             reason = "request timed out"
         else:
             if r.status_code == 200:
-                js = r.json()
-                if js.get("remark") or not isinstance(js.get("elements"), list) or not js["elements"]:
-                    raise ValueError("Incomplete or malformed Overpass response")
-                return js
-            if r.status_code not in {429, 502, 503, 504}:
+                try:
+                    js = r.json()
+                except requests.exceptions.JSONDecodeError:
+                    reason = "HTTP 200 response could not be decoded as JSON"
+                else:
+                    if js.get("remark") or not isinstance(js.get("elements"), list) or not js["elements"]:
+                        raise ValueError("Incomplete or malformed Overpass response")
+                    return js
+            elif r.status_code in {429, 502, 503, 504}:
+                reason = f"HTTP {r.status_code}"
+            else:
                 raise RuntimeError(f"Overpass HTTP {r.status_code}")
-            reason = f"HTTP {r.status_code}"
         print(f"[road] attempt {i + 1}/{attempts}: {reason}", file=sys.stderr)
         if i + 1 < attempts:
             time.sleep(2 ** i + random.uniform(0, 1.5))
