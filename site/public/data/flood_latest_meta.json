@@ -13,27 +13,27 @@
   ],
   "dates": [
     {
-      "date": "2026-12-22",
-      "flood_area_km2": 37.2,
+      "date": "2026-12-24",
+      "flood_area_km2": 51.52,
       "otsu_threshold_db": -22.745,
-      "n_polygons": 22
+      "n_polygons": 37
     }
   ],
   "scan_status": "ok",
   "observed_not_forecast": true,
-  "generated_at": "2026-12-23T22:59:39Z",
-  "as_of": "2026-12-22",
+  "generated_at": "2026-12-24T22:58:19Z",
+  "as_of": "2026-12-24",
   "lookback_days": 14,
   "baseline_days": 60,
   "s1_scene_ids": [
-    "S1D_IW_GRDH_1SDV_20261222T214556_20261222T214621_006023_00BA68_A628",
-    "S1D_IW_GRDH_1SDV_20261222T214621_20261222T214646_006023_00BA68_EA56"
+    "S1C_IW_GRDH_1SDV_20261224T100533_20261224T100558_010915_015DD2_FD36",
+    "S1C_IW_GRDH_1SDV_20261224T100558_20261224T100623_010915_015DD2_94EE"
   ],
-  "feature_count": 22,
+  "feature_count": 37,
   "method": "S1 VH: Otsu-on-VH + got-darker-vs-dry-baseline change gate + permanent-water + slope + HAND-style flood-plausible-terrain mask (identical to event/flood_extent.py), run on the latest usable S1 pass",
   "disclaimer": "Observed flood extent derived from public Sentinel-1 SAR. This is the most recent satellite pass (S1 revisit ~6\u201312 days), not a forecast and not live. Patterns may have legitimate explanations; figures warrant independent verification.",
   "otsu_threshold_db": -22.745,
-  "orbit_pass": "DESCENDING",
-  "relative_orbit": 32,
-  "aoi_coverage": 0.9963
+  "orbit_pass": "ASCENDING",
+  "relative_orbit": 142,
+  "aoi_coverage": 0.9964
 }
