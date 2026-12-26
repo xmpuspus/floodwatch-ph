@@ -243,53 +243,23 @@ export type EvidenceBundle = {
   roads: LayerResult & { segments: string[] };
 };
 
-// R2: state the recurrence-vs-record gap as ONE conservative sentence per
-// result, instead of leaving the user to infer it across two of five rows.
-// Derived only from the recurrence (model) and gfd (historical record)
-// layers already computed. Conservative civic-tech-ph language: it never
-// says an area will or will not flood, never an accusation; the strongest
-// form is "warrants verification".
+// Compare the sampled model result with the province-wide historical record.
 export function synthesizeGap(ev: EvidenceBundle): string {
-  const modeledProne =
-    ev.recurrence.state === "intersects" || ev.recurrence.state === "near";
-  const recordThin =
-    ev.gfd.state === "near" || ev.gfd.state === "clear";
-  const recordHas = ev.gfd.state === "intersects";
-
-  if (ev.recurrence.state === "unavailable" || ev.gfd.state === "unavailable") {
-    return (
-      "The flood-prediction model or the past flood records are unavailable for " +
-      "this place, so the gap between the two cannot be stated here. The dated " +
-      "evidence rows below still apply."
-    );
-  }
-  if (modeledProne && recordThin) {
-    return (
-      "The flood-prediction model says this place floods often, while the past " +
-      "flood records (2002-2017) are thin or empty here: this is the " +
-      "predicted-to-flood-but-barely-on-record gap. A thin record is not proof " +
-      "of safety; check it against local records."
-    );
-  }
-  if (modeledProne && recordHas) {
-    return (
-      "The flood-prediction model says this place floods often, and the past " +
-      "flood records also show flooding here, so the two agree. Predicted to " +
-      "flood and on record, not a gap."
-    );
-  }
-  if (!modeledProne && recordHas) {
-    return (
-      "The past flood records show flooding here, while the nearest model " +
-      "sample is below the level the model calls flood-prone. On record but " +
-      "not predicted to flood at this sample; check against local records."
-    );
-  }
-  return (
-    "Neither the flood-prediction model nor the past flood records flag this " +
-    "exact place as flood-prone. A thin record is not proof of safety; the " +
-    "dated evidence rows below describe what was observed."
-  );
+  const model = {
+    intersects: "The selected model sample meets the flood-prone threshold.",
+    near: "The selected model sample is below the flood-prone threshold.",
+    clear: "There is no model sample within about 2.5 km of the lookup.",
+    unavailable: "The model result is unavailable.",
+    withheld: "The model result is unavailable.",
+  };
+  const record = {
+    intersects: "GFD recorded flood events in the matched province during 2002-2017. The province count does not identify which locations flooded.",
+    near: "GFD recorded zero flood events in the matched province during 2002-2017. Flooding may still have occurred.",
+    clear: "The lookup falls outside the GFD province reference region.",
+    unavailable: "The historical province count is unavailable.",
+    withheld: "The historical province count is unavailable.",
+  };
+  return model[ev.recurrence.state] + " " + record[ev.gfd.state];
 }
 
 // Same-origin static file load, identical to the site's existing MapView
@@ -335,26 +305,32 @@ async function evidenceForPoints(pts: Pt[]): Promise<EvidenceBundle> {
   } else {
     let bestScore = -1;
     let bestKm = Infinity;
+    let nearby = false;
     for (const p of pts) {
       const ng = nearestGridPoint(p, d.recurrence.features);
-      if (ng && ng.km < bestKm) {
+      if (!ng || ng.km > 2.5) continue;
+      nearby = true;
+      const score = ng.props?.score;
+      if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 1) continue;
+      if (score > bestScore || (score === bestScore && ng.km < bestKm)) {
         bestKm = ng.km;
-        bestScore = Number(ng.props?.score ?? -1);
+        bestScore = score;
       }
-      if (ng && Number(ng.props?.score ?? -1) > bestScore) bestScore = Number(ng.props?.score ?? -1);
     }
-    if (bestScore < 0 || bestKm > 2.5) {
+    if (!nearby) {
       recurrence = {
         state: "clear",
         asOf: "AlphaEarth 2017",
         detail: "No flood-prediction sample point within about 2.5 km of this place.",
       };
+    } else if (bestScore < 0) {
+      recurrence = { state: "unavailable", asOf: "2017 model data", detail: "Nearby model score unavailable." };
     } else {
       const cls = bestScore >= 0.6 ? "modeled flood-prone" : bestScore >= 0.4 ? "modeled marginal" : "modeled low";
       recurrence = {
         state: bestScore >= 0.6 ? "intersects" : "near",
         asOf: "2017 model data (Google AlphaEarth)",
-        detail: `Nearest Track B sample point (~${bestKm.toFixed(2)} km away): calibrated recurrence score ${bestScore.toFixed(2)}, ${cls}. 300 m grid; a high score is not a prediction.`,
+        detail: `${pts.length === 1 ? "Nearest" : "Selected"} Track B sample point (~${bestKm.toFixed(2)} km away): calibrated recurrence score ${bestScore.toFixed(2)}, ${cls}. 300 m grid; a high score is not a prediction.`,
       };
     }
   }
@@ -377,8 +353,10 @@ async function evidenceForPoints(pts: Pt[]): Promise<EvidenceBundle> {
         asOf: "GFD 2002-2017",
         detail: "Location is outside the v1.0 province reference region for the historical record (Carina + Koppu AOI union).",
       };
+    } else if (!Number.isSafeInteger(hit.properties?.observed_events) || hit.properties.observed_events < 0) {
+      gfd = { state: "unavailable", asOf: "Global Flood Database, 2002-2017", detail: "Historical province event count unavailable." };
     } else {
-      const ev = Number(hit.properties?.observed_events ?? 0);
+      const ev = hit.properties.observed_events;
       const prov = hit.properties?.province ?? hit.properties?.city ?? "this province";
       gfd = {
         state: ev > 0 ? "intersects" : "near",
