@@ -15,6 +15,34 @@ const region = observed_events => ({
   geometry: { type: "Polygon", coordinates: [[[120,14],[122,14],[122,15],[120,15],[120,14]]] },
 });
 
+async function selectPlace(t, feeds) {
+  const elements = new Map();
+  function element(id) {
+    if (!elements.has(id)) {
+      const classes = new Set();
+      const el = new EventTarget();
+      el.classList = { add: v => classes.add(v), remove: v => classes.delete(v), contains: v => classes.has(v) };
+      el.setAttribute = () => {};
+      el.scrollIntoView = () => {};
+      elements.set(id, el);
+    }
+    return elements.get(id);
+  }
+  globalThis.document = { getElementById: element };
+  t.after(() => { delete globalThis.document; });
+  t.mock.method(globalThis, "fetch", async url => {
+    const data = feeds[url.split("/").pop()];
+    return { ok: Boolean(data), json: async () => data };
+  });
+  await import(new URL(bundle + "?" + encodeURIComponent(t.name), dist));
+  const input = element("al-q");
+  input.value = "Provident Village";
+  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await new Promise(resolve => setImmediate(resolve));
+  return element("al-layers").innerHTML;
+}
+
 // Exercise the generated lookup handlers with DOM events and local fixture responses.
 for (const [model, history, modelLabel, historyLabel] of [
   [[point(.492)], [region(0)], "sample below threshold", "zero events recorded in matched province"],
@@ -23,31 +51,11 @@ for (const [model, history, modelLabel, historyLabel] of [
   [null, null, "model result unavailable", "province count unavailable"],
 ]) {
   test(modelLabel, async t => {
-    const elements = new Map();
-    function element(id) {
-      if (!elements.has(id)) {
-        const classes = new Set();
-        const el = new EventTarget();
-        el.classList = { add: v => classes.add(v), remove: v => classes.delete(v), contains: v => classes.has(v) };
-        el.setAttribute = () => {};
-        el.scrollIntoView = () => {};
-        elements.set(id, el);
-      }
-      return elements.get(id);
-    }
-    globalThis.document = { getElementById: element };
-    t.after(() => { delete globalThis.document; });
-    t.mock.method(globalThis, "fetch", async url => {
-      const features = { "recurrence_prone.geojson": model, "hazard_gap.geojson": history }[url.split("/").pop()];
-      return { ok: Boolean(features), json: async () => ({features}) };
+    const layers = await selectPlace(t, {
+      "recurrence_prone.geojson": model && { features: model },
+      "hazard_gap.geojson": history && { features: history },
     });
-    await import(new URL(bundle + "?" + encodeURIComponent(modelLabel), dist));
-    const input = element("al-q");
-    input.value = "Provident Village";
-    input.dispatchEvent(new Event("input"));
-    input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
-    await new Promise(resolve => setImmediate(resolve));
-    const summaries = [...element("al-layers").innerHTML.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary>/g)]
+    const summaries = [...layers.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary>/g)]
       .map(match => match[1].replace(/<[^>]+>/g, ""));
     assert.equal(summaries.length, 5);
     for (const [index, expected] of [modelLabel, historyLabel].entries()) {
@@ -56,5 +64,55 @@ for (const [model, history, modelLabel, historyLabel] of [
       assert.doesNotMatch(summaries[index], /\bnearby\b(?! model sample)|no overlap on this dated layer/);
     }
     assert.match(summaries[2], /layer unavailable/);
+  });
+}
+
+for (const [name, totals, expected] of [
+  ["measured zero", { rain_mm_24h: 0, rain_mm_72h: 0 }, "0 mm/24h, 0 mm/72h"],
+  ["missing short window", { rain_mm_72h: 12 }, "24h unavailable, 12 mm/72h"],
+  ["null long window", { rain_mm_24h: 5, rain_mm_72h: null }, "5 mm/24h, 72h unavailable"],
+  ["invalid totals", { rain_mm_24h: "", rain_mm_72h: -1 }, "Rainfall totals unavailable"],
+]) {
+  test(name, async t => {
+    const sample = point(.8);
+    sample.properties = { ...totals, context_flag: "none" };
+    const layers = await selectPlace(t, {
+      "current_risk.geojson": {
+        _meta: { as_of: "2026-12-24T03:30:00Z", scan_status: "ok" },
+        features: [sample],
+      },
+    });
+    assert.ok(layers.includes(expected), expected);
+    if (name !== "measured zero") assert.doesNotMatch(layers, /0 mm\/(24|72)h/);
+  });
+}
+
+for (const [name, short, flag, expectedBand] of [
+  ["stale red", null, "red", null],
+  ["unknown band", 31, "purple", null],
+  ["malformed band", 31, ["yellow"], null],
+  ["absent band", 31, undefined, null],
+  ["yellow band", 31, "yellow", "yellow"],
+  ["orange band", 61, "orange", "orange"],
+  ["red band", 121, "red", "red"],
+  ["none band", 4, "none", "none"],
+]) {
+  test(name, async t => {
+    const sample = point(.8);
+    sample.properties = { rain_mm_24h: short, rain_mm_72h: 150, context_flag: flag };
+    const layers = await selectPlace(t, {
+      "current_risk.geojson": {
+        _meta: { as_of: "2026-12-24T03:30:00Z", scan_status: "ok" },
+        features: [sample],
+      },
+    });
+    const row = layers.split("<details").find(section => section.includes("Rainfall context"));
+    const [summary, detail] = row.split("</summary>");
+    const badge = expectedBand && expectedBand !== "none" ? "intersects" : "nearby";
+    assert.ok(summary.includes(">" + badge + "</span>"), summary);
+    assert.ok(detail.includes(short === null ? "24h unavailable" : short + " mm/24h"));
+    assert.ok(detail.includes("150 mm/72h"));
+    if (expectedBand) assert.ok(detail.includes('context band "' + expectedBand + '"'));
+    else assert.doesNotMatch(detail, /context band/);
   });
 }

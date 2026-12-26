@@ -243,6 +243,12 @@ export type EvidenceBundle = {
   roads: LayerResult & { segments: string[] };
 };
 
+function rainfallWindow(value: unknown, hours: number): string | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? `${value.toFixed(0)} mm/${hours}h`
+    : null;
+}
+
 // Compare the sampled model result with the province-wide historical record.
 export function synthesizeGap(ev: EvidenceBundle): string {
   const model = {
@@ -428,13 +434,14 @@ async function evidenceForPoints(pts: Pt[]): Promise<EvidenceBundle> {
         detail: "No nearby rainfall sample point for this place.",
       };
     } else {
-      const r24 = Number(best.props?.rain_mm_24h ?? 0);
-      const r72 = Number(best.props?.rain_mm_72h ?? 0);
-      const flag = String(best.props?.context_flag ?? "none");
+      const r24 = rainfallWindow(best.props?.rain_mm_24h, 24);
+      const r72 = rainfallWindow(best.props?.rain_mm_72h, 72);
+      const rawFlag = best.props?.context_flag;
+      const flag = r24 && ["none", "yellow", "orange", "red"].includes(rawFlag) ? rawFlag : null;
       rainfall = {
-        state: flag === "none" ? "near" : "intersects",
+        state: !r24 && !r72 ? "unavailable" : !flag || flag === "none" ? "near" : "intersects",
         asOf: rmeta.as_of ?? null,
-        detail: `Nearest prone-area GPM IMERG sample (~${best.km.toFixed(1)} km): ${r24.toFixed(0)} mm/24h, ${r72.toFixed(0)} mm/72h, context band "${flag}". Satellite rainfall accumulation as of ${fmtPHT(rmeta.as_of)}, already-fallen rain, not a gauge reading and not a forecast.`,
+        detail: !r24 && !r72 ? "Rainfall totals unavailable for the nearest sample." : `Nearest prone-area GPM IMERG sample (~${best.km.toFixed(1)} km): ${r24 ?? "24h unavailable"}, ${r72 ?? "72h unavailable"}${flag ? `, context band "${flag}"` : ""}. Satellite rainfall accumulation as of ${fmtPHT(rmeta.as_of)}, already-fallen rain, not a gauge reading and not a forecast.`,
       };
     }
   }
