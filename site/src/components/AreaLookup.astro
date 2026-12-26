@@ -249,7 +249,23 @@ import AccountabilitySurface from "./AccountabilitySurface.astro";
     status.textContent = "";
   }
 
-  function badge(state: LayerResult["state"]): string {
+  type BadgeLabels = Record<LayerResult["state"], string>;
+  const modelLabels: BadgeLabels = {
+    intersects: "sample meets threshold",
+    near: "sample below threshold",
+    clear: "no nearby model sample",
+    withheld: "model result unavailable",
+    unavailable: "model result unavailable",
+  };
+  const provinceLabels: BadgeLabels = {
+    intersects: "events recorded in matched province",
+    near: "zero events recorded in matched province",
+    clear: "outside province reference area",
+    withheld: "province count unavailable",
+    unavailable: "province count unavailable",
+  };
+
+  function badge(state: LayerResult["state"], labels?: BadgeLabels): string {
     const map: Record<string, [string, string]> = {
       intersects: ["intersects", "bg-accent-coral/15 text-accent-coral-dark border-accent-coral/40"],
       near: ["nearby", "bg-accent-steel/15 text-accent-steel border-accent-steel/40"],
@@ -261,10 +277,10 @@ import AccountabilitySurface from "./AccountabilitySurface.astro";
     // Non-color cue: a leading glyph, so it never relies on color alone.
     const glyph =
       state === "intersects" ? "●" : state === "near" ? "◐" : state === "withheld" || state === "unavailable" ? "○" : "·";
-    return `<span class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-full border ${cls}"><span aria-hidden="true">${glyph}</span>${label}</span>`;
+    return `<span class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-full border ${cls}"><span aria-hidden="true">${glyph}</span>${labels?.[state] ?? label}</span>`;
   }
 
-  function row(title: string, sub: string, r: LayerResult, extra = ""): string {
+  function row(title: string, sub: string, r: LayerResult, labels?: BadgeLabels, extra = ""): string {
     const asOf = r.asOf
       ? `<span class="text-[11px] font-mono text-ink-500 whitespace-nowrap tabular-nums">as of ${fmtPHT(r.asOf)}</span>`
       : "";
@@ -279,7 +295,7 @@ import AccountabilitySurface from "./AccountabilitySurface.astro";
             <svg viewBox="0 0 12 12" class="w-3 h-3 shrink-0 text-ink-500 transition-transform duration-150 group-open:rotate-90" aria-hidden="true"><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             ${title}
           </span>
-          <span class="flex items-center gap-2">${badge(r.state)}${asOf}</span>
+          <span class="flex items-center gap-2">${badge(r.state, labels)}${asOf}</span>
         </summary>
         <div class="pb-3 pl-[1.125rem]">
           <p class="text-[12px] text-ink-500">${sub}</p>
@@ -303,11 +319,13 @@ import AccountabilitySurface from "./AccountabilitySurface.astro";
         "Predicted to flood (the model)",
         "A satellite fingerprint of the land, calibrated so the score reads like a real probability · 300 m grid",
         ev.recurrence,
+        modelLabels,
       ),
       row(
         "Past flood records",
         "Global Flood Database (GFD), 2002-2017 (coverage ends 2017)",
         ev.gfd,
+        provinceLabels,
       ),
       row(
         "Most recent Sentinel-1 pass",
@@ -323,6 +341,7 @@ import AccountabilitySurface from "./AccountabilitySurface.astro";
         "Nearby monitored expressways",
         "Expressway and major-road network crossed with the latest mapped flood area",
         ev.roads,
+        undefined,
         segs,
       ),
     ].join("");
