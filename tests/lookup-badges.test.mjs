@@ -64,6 +64,8 @@ for (const [model, history, modelLabel, historyLabel] of [
       assert.doesNotMatch(summaries[index], /\bnearby\b(?! model sample)|no overlap on this dated layer/);
     }
     assert.match(summaries[2], /layer unavailable/);
+    assert.doesNotMatch(summaries[2], /rainfall/i);
+    assert.match(summaries[3], /rainfall data unavailable/);
   });
 }
 
@@ -82,7 +84,11 @@ for (const [name, totals, expected] of [
         features: [sample],
       },
     });
-    assert.ok(layers.includes(expected), expected);
+    const row = layers.split("<details").find(section => section.includes("Rainfall context"));
+    const [summary, detail] = row.split("</summary>");
+    const badge = name === "invalid totals" ? "rainfall data unavailable" : "nearby rainfall sample";
+    assert.ok(summary.includes(">" + badge + "</span>"), summary);
+    assert.ok(detail.includes(expected), expected);
     if (name !== "measured zero") assert.doesNotMatch(layers, /0 mm\/(24|72)h/);
   });
 }
@@ -108,7 +114,7 @@ for (const [name, short, flag, expectedBand] of [
     });
     const row = layers.split("<details").find(section => section.includes("Rainfall context"));
     const [summary, detail] = row.split("</summary>");
-    const badge = expectedBand && expectedBand !== "none" ? "intersects" : "nearby";
+    const badge = expectedBand && expectedBand !== "none" ? "nearby rainfall sample (elevated band)" : "nearby rainfall sample";
     assert.ok(summary.includes(">" + badge + "</span>"), summary);
     assert.ok(detail.includes(short === null ? "24h unavailable" : short + " mm/24h"));
     assert.ok(detail.includes("150 mm/72h"));
@@ -116,3 +122,42 @@ for (const [name, short, flag, expectedBand] of [
     else assert.doesNotMatch(detail, /context band/);
   });
 }
+
+test("no nearby rainfall sample", async t => {
+  const distant = point(.8);
+  distant.geometry.coordinates = [122, 15];
+  const layers = await selectPlace(t, {
+    "current_risk.geojson": {
+      _meta: { as_of: "2026-12-24T03:30:00Z", scan_status: "ok" },
+      features: [distant],
+    },
+  });
+  const row = layers.split("<details").find(section => section.includes("Rainfall context"));
+  const [summary, detail] = row.split("</summary>");
+  assert.match(summary, />no nearby rainfall sample<\/span>/);
+  assert.match(summary, /2026-12-24 11:30 PHT/);
+  assert.match(detail, /No nearby rainfall sample point for this place/);
+  assert.match(detail, /not a forecast/);
+  assert.doesNotMatch(detail, /mm\//);
+});
+
+test("withheld rainfall window", async t => {
+  const sample = point(.8);
+  sample.properties = { rain_mm_24h: 40, rain_mm_72h: 75, context_flag: "yellow" };
+  const layers = await selectPlace(t, {
+    "current_risk.geojson": {
+      _meta: { as_of: "2026-12-24T03:30:00Z", scan_status: "withheld" },
+      features: [sample],
+    },
+  });
+  const rows = layers.split("<details").slice(1);
+  const [summary, detail] = rows[3].split("</summary>");
+  assert.match(summary, />rainfall window unavailable</);
+  assert.match(summary, /as of 2026-12-24 11:30 PHT/);
+  assert.match(detail, /not available for the most recent window \(withheld\)/);
+  assert.doesNotMatch(rows[3], /mm\/|context band/);
+  const expected = ["model result unavailable", "province count unavailable", "layer unavailable", "layer unavailable"];
+  for (const [i, row] of [rows[0], rows[1], rows[2], rows[4]].entries()) {
+    assert.ok(row.split("</summary>")[0].includes(">" + expected[i] + "</span>"));
+  }
+});

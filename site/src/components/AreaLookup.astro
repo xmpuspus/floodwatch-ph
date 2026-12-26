@@ -257,6 +257,13 @@ import AccountabilitySurface from "./AccountabilitySurface.astro";
     withheld: "model result unavailable",
     unavailable: "model result unavailable",
   };
+  const rainfallLabels: BadgeLabels = {
+    intersects: "nearby rainfall sample (elevated band)",
+    near: "nearby rainfall sample",
+    clear: "no nearby rainfall sample",
+    withheld: "rainfall window unavailable",
+    unavailable: "rainfall data unavailable",
+  };
   const provinceLabels: BadgeLabels = {
     intersects: "events recorded in matched province",
     near: "zero events recorded in matched province",
@@ -336,6 +343,7 @@ import AccountabilitySurface from "./AccountabilitySurface.astro";
         "Rainfall context",
         "Rain that has already fallen over predicted-flood areas, context only, not a forecast",
         ev.rainfall,
+        rainfallLabels,
       ),
       row(
         "Nearby monitored expressways",
