@@ -26,6 +26,8 @@ jobs:
           cache-dependency-path: site/pnpm-lock.yaml
       - name: Install
         run: pnpm install --frozen-lockfile
+      - name: Test expressway evidence
+        run: node --experimental-strip-types --test ../tests/road-evidence.test.mjs
       - name: Type-check
         run: pnpm typecheck
       - name: Build
