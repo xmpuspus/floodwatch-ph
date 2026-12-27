@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import {chromium} from "playwright";
+
+const origin = "http://127.0.0.1:4173";
+const date = "2018-04-10";
+const roadPath = "/data/road_flood_exposure.geojson";
+const feature = (type, coordinates, properties = {}) => ({
+  type: "Feature", geometry: {type, coordinates}, properties,
+});
+const collection = (features, meta = {}) => ({
+  type: "FeatureCollection", features,
+  _meta: {as_of: date, scan_status: "ok", feature_count: features.length, ...meta},
+});
+const road = (positive, stamp) => {
+  const exposure = positive ? "flooded" : "clear";
+  return collection([
+    feature("LineString", [[121,14.5],[121.01,14.51]], {ref:"SLEX", road_name:"SLEX", exposure}),
+    feature("LineString", [[121.03,14.5],[121.04,14.51]], {ref:"NLEX", road_name:"NLEX", exposure:"unknown"}),
+  ], {as_of:stamp, observed_not_forecast:true, expressway_summary:{
+    SLEX:{clear:Number(!positive), flooded:Number(positive), near:0, unknown:0},
+    NLEX:{clear:0, flooded:0, near:0, unknown:1},
+  }});
+};
+const assets = new Map([
+  ["/data/flood_latest.geojson", collection([feature("Polygon",
+    [[[121,14.5],[121.02,14.5],[121.02,14.52],[121,14.5]]])])],
+  ["/data/current_risk.geojson", collection([feature("Point", [121,14.5],
+    {rain_mm_24h:0, rain_mm_72h:2, context_flag:"none"})], {as_of:"2018-04-11T00:00:00Z"})],
+]);
+// One transparent PNG pixel, served entirely by the browser route handler.
+const tile = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=", "base64");
+const browser = await chromium.launch({args:["--use-gl=angle", "--use-angle=swiftshader"]});
+try {
+  for (const mode of ["matched", "positive", "missing", "mismatched"]) {
+    const context = await browser.newContext({serviceWorkers: "block"});
+    try {
+      await context.route("**/*", route => {
+        const url = new URL(route.request().url());
+        if (/^https:\/\/[abc]\.tile\.openstreetmap\.org\/\d+\/\d+\/\d+\.png$/.test(url.href)) {
+          return route.fulfill({contentType:"image/png", body:tile, headers:{"access-control-allow-origin":"*"}});
+        }
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === roadPath && mode === "missing") return route.fulfill({status: 404});
+        if (url.pathname === roadPath) {
+          return route.fulfill({json: road(mode === "positive", mode === "mismatched" ? "2018-04-09" : date)});
+        }
+        const body = assets.get(url.pathname);
+        return body ? route.fulfill({json: body}) : route.continue();
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      async function callout(id, unavailable, stamp) {
+        const line = page.locator(id);
+        await line.filter({hasText: "MMDA Flood Control and PAGASA"}).waitFor();
+        const text = await line.innerText();
+        assert.match(text, /not an all-clear, forecast or routing instruction/);
+        if (unavailable) {
+          assert.match(text, /exposure is unavailable/);
+          assert.doesNotMatch(text, /No classified expressway/);
+        } else {
+          const prefix = mode === "positive" ? "1 monitored expressway segment" : "No classified expressway segments";
+          assert.ok(text.includes(prefix + " intersected observed water on the " + stamp + " pass"));
+          assert.match(text, /unknown for 1/);
+        }
+      }
+      await page.goto(origin);
+      const homeDate = mode === "mismatched" ? "2018-04-09" : date;
+      await callout("#home-expressway-line", mode === "missing", homeDate);
+      const clock = await page.locator("#home-expressway-asof").textContent();
+      if (mode === "missing") assert.equal(clock, "");
+      else assert.ok(clock.includes(homeDate));
+      await page.getByRole("link", {name: /Open the rainfall \+ expressway context tab/i}).click();
+      await page.locator("#view-now").click();
+      await callout("#now-expressway-line", mode === "missing" || mode === "mismatched", date);
+      const matched = mode === "matched" || mode === "positive";
+      assert.equal(await page.locator("#now-asof-roads").innerText(), matched ? date : "observation unavailable");
+      assert.equal(await page.locator("#now-asof-sar").innerText(), date);
+      assert.equal(await page.locator("#now-expressway-grid > div").count(), matched ? 2 : 0);
+      const toggle = page.locator("#now-toggle-roads");
+      assert.equal(await toggle.isEnabled(), matched);
+      assert.equal(await toggle.isChecked(), matched);
+      assert.ok(await page.locator("#now-toggle-flood").isChecked());
+      assert.ok(await page.locator("#now-toggle-rain").isEnabled());
+      await page.waitForFunction(() => window.__fwNowReady && window.__fwMap?.getLayer("now-flood-fill"));
+      assert.equal(await page.evaluate(() => !!window.__fwMap.getLayer("now-roads-line")), matched);
+      if (matched) {
+        await toggle.uncheck();
+        assert.equal(await page.evaluate(() => window.__fwMap.getLayoutProperty("now-roads-line","visibility")), "none");
+      }
+      console.log("Passed generated home and corridor:", mode);
+    } finally { await context.close(); }
+  }
+} finally { await browser.close(); }
