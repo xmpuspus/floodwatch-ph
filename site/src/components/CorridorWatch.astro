@@ -162,6 +162,7 @@ const REBUILT_UTC =
         <label class="flex items-center gap-1.5 cursor-pointer">
           <input id="now-toggle-roads" type="checkbox" checked class="accent-ink-700" />
           <span class="text-ink-700">Monitored expressways</span>
+          <span id="cw-roads-disabled" class="hidden text-[11px] text-ink-500 italic"></span>
         </label>
       </div>
       <div
@@ -355,6 +356,7 @@ const REBUILT_UTC =
 </div>
 
 <script>
+  import { roadEvidence, roadUnavailable } from "../lib/roadEvidence";
   import maplibregl from "maplibre-gl";
   import "maplibre-gl/dist/maplibre-gl.css";
   import {
@@ -442,8 +444,8 @@ const REBUILT_UTC =
     const unknown = s?.unknown ?? 0;
     let label: string;
     let cls: string;
-    if (unknown > 0 && flooded === 0 && near === 0) {
-      label = "pass not usable";
+    if (unknown > 0 && flooded === 0 && near === 0 && !s.clear) {
+      label = "exposure unknown";
       cls = "text-ink-500";
     } else if (flooded > 0) {
       label = `${flooded} segment${flooded === 1 ? "" : "s"} flooded`;
@@ -455,6 +457,7 @@ const REBUILT_UTC =
       label = "no overlap this pass";
       cls = "text-ink-700";
     }
+    if (unknown && (flooded || near || s.clear)) label += `; ${unknown} unknown`;
     return `<div class="bg-white p-3">
       <div class="text-[11px] font-mono uppercase tracking-wider text-ink-900">${escHtml(name)}</div>
       <div class="text-[12px] mt-1 ${cls}">${label}</div>
@@ -548,7 +551,6 @@ const REBUILT_UTC =
     ]);
 
     const fMeta = flood?._meta ?? null;
-    const rdMeta = roads?._meta ?? null;
     const rnMeta = rain?._meta ?? null;
 
     const sarAsOf = fMeta?.as_of ?? null;
@@ -557,8 +559,7 @@ const REBUILT_UTC =
       $("now-asof-sar")!.textContent = sarAsOf
         ? `${sarAsOf}${sarStatus === "ok" ? "" : " (withheld)"}`
         : "no usable pass";
-    if ($("now-asof-roads"))
-      $("now-asof-roads")!.textContent = rdMeta?.as_of ?? "no usable pass";
+
     if ($("now-asof-rain"))
       $("now-asof-rain")!.textContent = rnMeta?.as_of ?? "unavailable";
 
@@ -590,29 +591,13 @@ const REBUILT_UTC =
     // ---- expressway callout (the motivating question, cron path) ----
     const exLine = $("now-expressway-line");
     const exGrid = $("now-expressway-grid");
-    const summary = rdMeta?.expressway_summary ?? {};
+    const evidence = roadEvidence(roads, {date: sarAsOf, usable: sarStatus === "ok" && !!flood?.features?.length});
+    if (!evidence) disableToggle("now-toggle-roads", "cw-roads-disabled");
+    const roadClock = $("now-asof-roads");
+    if (roadClock) roadClock.textContent = evidence?.date ?? "observation unavailable";
+    const summary = evidence?.rows ?? {};
     const names = Object.keys(summary);
-    let totalFlooded = 0;
-    for (const n of names) totalFlooded += summary[n]?.flooded ?? 0;
-    if (exLine) {
-      if (sarStatus !== "ok") {
-        exLine.textContent =
-          "The most recent Sentinel-1 pass was not usable, so whether the " +
-          "expressways are flooded could not be computed for this window. This is not a " +
-          "clear-conditions signal. Use MMDA Flood Control and PAGASA for live road conditions.";
-      } else if (totalFlooded === 0) {
-        exLine.textContent =
-          `No monitored expressway segments intersect the most recent observed ` +
-          `flood extent (as of ${rdMeta?.as_of ?? sarAsOf}). This is the truthful ` +
-          `current state of the latest pass, not an all-clear: the satellite ` +
-          `revisit is ~6 days with ~24 h product latency and conditions change between passes.`;
-      } else {
-        exLine.textContent =
-          `${totalFlooded} monitored expressway segment${totalFlooded === 1 ? "" : "s"} ` +
-          `intersected observed water on the ${rdMeta?.as_of ?? sarAsOf} pass. ` +
-          `Observed, not a forecast or routing instruction.`;
-      }
-    }
+    if (exLine) exLine.textContent = evidence?.line ?? roadUnavailable;
     if (exGrid) {
       const order = ["SLEX", "NLEX", "Skyway", "CAVITEX", "NAIAX", "CALAX", "SCTEX", "TPLEX", "C5", "EDSA", "Commonwealth Ave"];
       const ordered = order.filter((n) => n in summary).concat(names.filter((n) => !order.includes(n)));
@@ -771,7 +756,7 @@ const REBUILT_UTC =
       });
 
       // ---- ROADS in the middle ----
-      if (roads && Array.isArray(roads.features) && roads.features.length > 0) {
+      if (evidence) {
         map.addSource("now-roads", { type: "geojson", data: roads });
         map.addLayer({
           id: "now-roads-line",

@@ -205,47 +205,24 @@ const M = METRICS;
     </p>
   </section>
 
-  <script is:inline>
-    (function () {
-      var lineEl = document.getElementById("home-expressway-line");
-      var asOfEl = document.getElementById("home-expressway-asof");
-      if (!lineEl) return;
+  <script>
+    import {roadEvidence, roadUnavailable} from "../lib/roadEvidence";
+    const line = document.getElementById("home-expressway-line");
+    const clock = document.getElementById("home-expressway-asof");
+    if (line) {
       fetch("/data/road_flood_exposure.geojson")
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) {
-          var m = d && d._meta ? d._meta : null;
-          if (!m) {
-            lineEl.textContent =
-              "The latest expressway-exposure layer is unavailable right now. Use MMDA Flood Control and PAGASA for live road conditions.";
-            return;
-          }
-          var sum = m.expressway_summary || {};
-          var names = Object.keys(sum);
-          var flooded = 0, unknown = 0;
-          for (var i = 0; i < names.length; i++) {
-            flooded += sum[names[i]].flooded || 0;
-            unknown += sum[names[i]].unknown || 0;
-          }
-          if (m.scan_status !== "ok") {
-            lineEl.textContent =
-              "The most recent Sentinel-1 pass was not usable, so expressway exposure could not be computed for this window. This is not a clear-conditions signal.";
-          } else if (flooded === 0) {
-            lineEl.textContent =
-              "No monitored expressway segments (SLEX, NLEX, Skyway, CAVITEX, and the rest) intersect the most recent observed flood extent. This is the truthful current state of the latest pass, not an all-clear: the satellite has a ~6-day revisit with ~24 h product latency and conditions change between passes.";
-          } else {
-            lineEl.textContent =
-              flooded + " monitored expressway segment" + (flooded === 1 ? "" : "s") +
-              " intersected observed water on the latest pass. Observed, not a forecast or routing instruction.";
-          }
-          if (asOfEl && m.as_of) {
-            asOfEl.textContent = "Observed pass as of " + m.as_of + " (Sentinel-1 ~6-day revisit, ~24 h product latency, not live). Rainfall context: RainViewer / PAGASA, not produced by FloodWatch.";
-          }
-        })
-        .catch(function () {
-          lineEl.textContent =
-            "The latest expressway-exposure layer is unavailable right now. Use MMDA Flood Control and PAGASA for live road conditions.";
+        .then(r => r.ok ? r.json() : null)
+        .then(data => {
+          const evidence = roadEvidence(data);
+          line.textContent = evidence?.line ?? roadUnavailable;
+          if (clock) clock.textContent = evidence
+            ? `Observed pass as of ${evidence.date} (Sentinel-1 ~6-day revisit, ~24 h product latency, not live). Rainfall context: RainViewer / PAGASA, not produced by FloodWatch.`
+            : "";
+        }).catch(() => {
+          line.textContent = roadUnavailable;
+          if (clock) clock.textContent = "";
         });
-    })();
+    }
   </script>
 
   <!-- Navigation cards -->

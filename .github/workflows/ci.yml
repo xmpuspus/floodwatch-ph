@@ -9,7 +9,7 @@ on:
 jobs:
   site:
     name: site (astro)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -26,10 +26,21 @@ jobs:
           cache-dependency-path: site/pnpm-lock.yaml
       - name: Install
         run: pnpm install --frozen-lockfile
+      - name: Test expressway evidence
+        run: node --experimental-strip-types --test ../tests/road-evidence.test.mjs
       - name: Type-check
         run: pnpm typecheck
       - name: Build
         run: pnpm build
+      - name: Exercise generated expressway views in Chromium
+        timeout-minutes: 4
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --silent --show-error --fail --retry 5 --retry-connrefused http://127.0.0.1:4173/ -o /dev/null
+          node tests/road-preview.mjs
 
   model:
     name: model (deterministic hash)
