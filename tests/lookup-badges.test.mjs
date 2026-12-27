@@ -161,3 +161,33 @@ test("withheld rainfall window", async t => {
     assert.ok(row.split("</summary>")[0].includes(">" + expected[i] + "</span>"));
   }
 });
+
+for (const [name, asOf, age] of [
+  ["recent rainfall", "2026-12-26T23:30:00Z", "30 min before lookup"],
+  ["older rainfall", "2026-12-25T03:30:00Z", "44 h before lookup"],
+  ["invalid rainfall date", "2026-02-30T03:30:00Z", null],
+  ["missing rainfall date", null, null],
+  ["future rainfall date", "2026-12-28T00:00:00Z", null],
+]) {
+  test(name, async t => {
+    t.mock.method(Date, "now", () => Date.parse("2026-12-27T00:00:00Z"));
+    const sample = point(.8);
+    sample.properties = { rain_mm_24h: 0, rain_mm_72h: 1, context_flag: "none" };
+    const layers = await selectPlace(t, {
+      "current_risk.geojson": {
+        _meta: { as_of: asOf, generated_at: "2026-12-26T21:54:09Z", scan_status: "ok" },
+        features: [sample],
+      },
+      "flood_latest.geojson": { _meta: { as_of: "2026-12-24", scan_status: "ok" }, features: [] },
+    });
+    const rows = layers.split("<details").slice(1);
+    assert.match(rows[3], /Satellite rainfall estimate/);
+    assert.match(rows[3], /0 mm\/24h, 1 mm\/72h/);
+    if (age) assert.ok(rows[3].includes(age));
+    else {
+      assert.match(rows[3], /sample time unavailable/);
+      assert.doesNotMatch(rows[3], /before lookup|as of/);
+    }
+    assert.doesNotMatch(rows[2], /before lookup/);
+  });
+}

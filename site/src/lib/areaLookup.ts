@@ -243,6 +243,17 @@ export type EvidenceBundle = {
   roads: LayerResult & { segments: string[] };
 };
 
+// The producer writes UTC sample times to whole seconds. Reject normalized
+// calendar errors and future times before describing elapsed time.
+function rainfallSampleTime(value: unknown, now: number): { date: string; caption: string } | null {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return null;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time) || time > now || new Date(time).toISOString() !== value.replace("Z", ".000Z")) return null;
+  const minutes = Math.floor((now - time) / 60000);
+  const age = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`;
+  return { date: value, caption: `${fmtPHT(value)} (${age} before lookup)` };
+}
+
 function rainfallWindow(value: unknown, hours: number): string | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? `${value.toFixed(0)} mm/${hours}h`
@@ -413,12 +424,13 @@ async function evidenceForPoints(pts: Pt[]): Promise<EvidenceBundle> {
   // 4. GPM rainfall context (nearest prone-grid sample, not a forecast).
   let rainfall: LayerResult;
   const rmeta = d.rainfall?._meta;
+  const sampleTime = rainfallSampleTime(rmeta?.as_of, Date.now());
   if (!d.rainfall?.features || !rmeta) {
-    rainfall = { state: "unavailable", asOf: rmeta?.as_of ?? null, detail: "Rainfall context layer unavailable." };
+    rainfall = { state: "unavailable", asOf: sampleTime?.date ?? null, detail: "Rainfall context layer unavailable." };
   } else if (rmeta.scan_status && rmeta.scan_status !== "ok") {
     rainfall = {
       state: "withheld",
-      asOf: rmeta.as_of ?? null,
+      asOf: sampleTime?.date ?? null,
       detail: `GPM IMERG rainfall context not available for the most recent window (${rmeta.scan_status}).`,
     };
   } else {
@@ -430,7 +442,7 @@ async function evidenceForPoints(pts: Pt[]): Promise<EvidenceBundle> {
     if (!best || best.km > 8) {
       rainfall = {
         state: "clear",
-        asOf: rmeta.as_of ?? null,
+        asOf: sampleTime?.date ?? null,
         detail: "No nearby rainfall sample point for this place.",
       };
     } else {
@@ -440,8 +452,8 @@ async function evidenceForPoints(pts: Pt[]): Promise<EvidenceBundle> {
       const flag = r24 && ["none", "yellow", "orange", "red"].includes(rawFlag) ? rawFlag : null;
       rainfall = {
         state: !r24 && !r72 ? "unavailable" : !flag || flag === "none" ? "near" : "intersects",
-        asOf: rmeta.as_of ?? null,
-        detail: !r24 && !r72 ? "Rainfall totals unavailable for the nearest sample." : `Nearest prone-area GPM IMERG sample (~${best.km.toFixed(1)} km): ${r24 ?? "24h unavailable"}, ${r72 ?? "72h unavailable"}${flag ? `, context band "${flag}"` : ""}. Satellite rainfall accumulation as of ${fmtPHT(rmeta.as_of)}, already-fallen rain, not a gauge reading and not a forecast.`,
+        asOf: sampleTime?.date ?? null,
+        detail: !r24 && !r72 ? "Rainfall totals unavailable for the nearest sample." : `Nearest prone-area GPM IMERG sample (~${best.km.toFixed(1)} km): ${r24 ?? "24h unavailable"}, ${r72 ?? "72h unavailable"}${flag ? `, context band "${flag}"` : ""}. Satellite rainfall estimate, ${sampleTime?.caption ?? "sample time unavailable"}, not a gauge reading and not a forecast.`,
       };
     }
   }
