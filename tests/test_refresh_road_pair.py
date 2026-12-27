@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from realtime.current_risk import DISCLAIMER
 from scripts import refresh_road_pair as refresh
 
 road = refresh.road
@@ -41,12 +42,19 @@ def data(tmp_path, monkeypatch):
         (tmp_path / name).write_text(json.dumps(layer))
         if name == refresh.FLOOD:
             (tmp_path / refresh.META).write_text(json.dumps(layer["_meta"]))
-    refresh.main()
+    road.run(refresh_osm=True)  # Establish the previously committed fixture.
     git(tmp_path, "init", "-q")
     git(tmp_path, "add", "--", *PAIR, refresh.RAIN)
     git(tmp_path, "commit", "-qm", "fixture")
     rain = json.loads((tmp_path / refresh.RAIN).read_bytes())
-    rain["_meta"]["as_of"] = dt.datetime.now(dt.timezone.utc).isoformat()
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    last = now.replace(minute=0, second=0) - dt.timedelta(hours=1)
+    rain["_meta"].update(as_of=last.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         generated_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         imerg_complete={"h24": True, "h72": False},
+                         imerg_slices={"h24": 48, "h72": 143})
+    rain["_meta"]["disclaimer"] = DISCLAIMER.format(as_of=rain["_meta"]["as_of"])
+    rain["features"][0]["properties"].update(rain_mm_24h=0, rain_mm_72h=None, context_flag="none")
     (tmp_path / refresh.RAIN).write_text(json.dumps(rain))
     flood = json.loads(road.FLOOD_PATH.read_bytes())
     flood["_meta"]["s1_scene_ids"] = ["different-scene-on-same-date"]
@@ -171,3 +179,65 @@ def test_outage_preserves_published_pair(data, monkeypatch):
     refresh.validate_rain(data)
     assert git(data, "diff", "--name-only").decode().splitlines() == [refresh.RAIN]
     assert all((data / name).read_bytes() == raw for name, raw in baseline.items())
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("rain_mm_24h", True), ("rain_mm_24h", -1), ("rain_mm_24h", float("nan")),
+    ("rain_mm_24h", float("inf")), ("rain_mm_72h", 0), ("context_flag", "red"),
+    ("prone_score", True), ("prone_score", 2),
+])
+def test_invalid_partial_sample(data, field, value):
+    path = data / refresh.RAIN
+    artifact = json.loads(path.read_bytes())
+    artifact["features"][0]["properties"][field] = value
+    path.write_text(json.dumps(artifact))
+    with pytest.raises(ValueError):
+        refresh.validate_rain(data)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("imerg_slices", {"h24": 47, "h72": 143}),
+    ("imerg_slices", {"h24": 49, "h72": 145}),
+    ("imerg_slices", {"h24": 48, "h72": 12}),
+    ("imerg_complete", {"h24": False, "h72": False}),
+    ("imerg_complete", {"h24": 1, "h72": False}),
+    ("as_of", "2000-01-01T00:00:00Z"), ("as_of", "2099-01-01T00:00:00Z"),
+    ("as_of", "invalid"), ("generated_at", "2000-01-01"),
+    ("generated_at", "2099-01-01T00:00:00Z"), ("feature_count", True),
+])
+def test_invalid_partial_metadata(data, field, value):
+    path = data / refresh.RAIN
+    artifact = json.loads(path.read_bytes())
+    artifact["_meta"][field] = value
+    path.write_text(json.dumps(artifact))
+    with pytest.raises(ValueError):
+        refresh.validate_rain(data)
+
+
+def test_null_short_window(data):
+    path = data / refresh.RAIN
+    artifact = json.loads(path.read_bytes())
+    artifact["_meta"].update(imerg_complete={"h24": True, "h72": True},
+                             imerg_slices={"h24": 48, "h72": 144})
+    props = artifact["features"][0]["properties"]
+    props.update(rain_mm_24h=None, rain_mm_72h=0, context_flag=None)
+    path.write_text(json.dumps(artifact))
+    refresh.validate_rain(data)
+    props["rain_mm_72h"] = None
+    path.write_text(json.dumps(artifact))
+    with pytest.raises(ValueError, match="No usable"):
+        refresh.validate_rain(data)
+
+
+@pytest.mark.parametrize("fault", ["missing-band", "missing-coverage", "geometry", "malformed"])
+def test_invalid_partial_payload(data, fault):
+    path = data / refresh.RAIN
+    artifact = json.loads(path.read_bytes())
+    if fault == "missing-band":
+        del artifact["features"][0]["properties"]["context_flag"]
+    elif fault == "missing-coverage":
+        del artifact["_meta"]["imerg_complete"]
+    elif fault == "geometry":
+        artifact["features"][0]["geometry"]["coordinates"] = [True, 15]
+    path.write_text("{" if fault == "malformed" else json.dumps(artifact))
+    with pytest.raises((ValueError, KeyError)):
+        refresh.validate_rain(data)

@@ -15,13 +15,16 @@ OUTPUT SCHEMA — site/public/data/current_risk.geojson  (read by Agent D / G)
 FeatureCollection with a top-level ``_meta`` block.
 
 _meta:
-  as_of                : str  ISO8601 UTC — latest IMERG image time used
+  as_of                : str  ISO8601 UTC — start of the latest IMERG half-hour slice
   generated_at         : str  ISO8601 UTC — when this file was built
   windows              : {h24:int, h72:int} accumulation window lengths (hours)
   aoi                  : {name:str, bbox:[W,S,E,N]}
   source               : "NASA GPM IMERG V07"
   band_definition_source : str — citation for the rainfall-advisory band labels
-  scan_status          : "ok" | "no_data" | "low_confidence"
+  scan_status          : "ok" means at least one usable pixel/window; other totals may be null
+                         "no_data" | "low_confidence" withhold measurements
+  imerg_complete       : for sampled layers, exact UTC half-hour grid verified per window
+  imerg_slices         : raw image counts; counts alone cannot prove continuity
   feature_count        : int
   disclaimer           : str (one line, mandatory)
   prone_source         : provenance of the prone mask used
@@ -29,9 +32,9 @@ _meta:
 
 features[]: Point Feature, geometry = the prone-grid sample point.
   properties:
-    rain_mm_24h        : float  accumulated mm over the last 24 h
-    rain_mm_72h        : float  accumulated mm over the last 72 h
-    context_flag       : "none" | "yellow" | "orange" | "red"
+    rain_mm_24h        : float or null  accumulated mm over the last 24 h
+    rain_mm_72h        : float or null  accumulated mm over the last 72 h
+    context_flag       : null | "none" | "yellow" | "orange" | "red"
                          (RAINFALL-INTENSITY label over a prone area;
                           explicitly NOT flood likelihood)
     prone_score        : float  Track B calibrated recurrence score (passthrough)
@@ -55,6 +58,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -105,6 +109,12 @@ CONTEXT_BANDS = {
 
 def _now_utc_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _total(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        return None
+    return round(value, 2)
 
 
 def _band(mm24: float) -> str:
@@ -189,11 +199,11 @@ def build() -> dict:
     acc24, n24 = accumulation_image(ee, aoi, as_of_dt, WINDOW_H24)
     acc72, n72 = accumulation_image(ee, aoi, as_of_dt, WINDOW_H72)
 
-    if not n24 and not n72:
+    if acc24 is None and acc72 is None:
         meta = {
             **base_meta,
             "as_of": as_of,
-            "scan_status": "no_data",
+            "scan_status": "low_confidence" if n24 or n72 else "no_data",
             "feature_count": 0,
             "disclaimer": DISCLAIMER.format(as_of=as_of),
         }
@@ -219,6 +229,11 @@ def build() -> dict:
 
     # Server-side sample both accumulation rasters at the prone points.
     # IMERG native grid ~0.1 deg (~11132 m); sample at native scale.
+    complete = {"h24": acc24 is not None, "h72": acc72 is not None}
+    if acc24 is None:
+        acc24 = acc72.updateMask(0)
+    elif acc72 is None:
+        acc72 = acc24.updateMask(0)
     stacked = acc24.rename("rain_mm_24h").addBands(acc72.rename("rain_mm_72h"))
     sampled = stacked.reduceRegions(
         collection=prone_fc,
@@ -230,10 +245,8 @@ def build() -> dict:
     features: list[dict] = []
     for f in fc["features"]:
         p = f["properties"]
-        mm24 = p.get("rain_mm_24h")
-        mm72 = p.get("rain_mm_72h")
-        mm24 = round(float(mm24), 2) if mm24 is not None else 0.0
-        mm72 = round(float(mm72), 2) if mm72 is not None else 0.0
+        mm24 = _total(p.get("rain_mm_24h"))
+        mm72 = _total(p.get("rain_mm_72h"))
         features.append(
             {
                 "type": "Feature",
@@ -241,22 +254,24 @@ def build() -> dict:
                 "properties": {
                     "rain_mm_24h": mm24,
                     "rain_mm_72h": mm72,
-                    "context_flag": _band(mm24),
+                    "context_flag": _band(mm24) if mm24 is not None else None,
                     "prone_score": round(float(p.get("prone_score", 0.0)), 3),
                 },
             }
         )
 
-    # low_confidence if a window is sparsely populated (expected full counts:
-    # ~48 slices/24h, ~144/72h at 30-min cadence).
-    sparse = n24 < 24 or n72 < 72
-    scan_status = "low_confidence" if sparse else "ok"
+    usable = any(f["properties"][key] is not None for f in features
+                 for key in ("rain_mm_24h", "rain_mm_72h"))
+    scan_status = "ok" if usable else "no_data"
+    if not usable:
+        features = []
 
     meta = {
         **base_meta,
         "as_of": as_of,
         "scan_status": scan_status,
         "feature_count": len(features),
+        "imerg_complete": complete,
         "imerg_slices": {"h24": n24, "h72": n72},
         "disclaimer": DISCLAIMER.format(as_of=as_of),
     }

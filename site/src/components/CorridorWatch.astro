@@ -695,7 +695,7 @@ const REBUILT_UTC =
           type: "circle",
           source: "now-rain",
           layout: { visibility: "none" },
-          filter: ["!=", ["get", "context_flag"], "none"],
+          filter: ["in", ["get", "context_flag"], ["literal", ["yellow", "orange", "red"]]],
           paint: {
             "circle-radius": ["interpolate", ["linear"], ["zoom"], 7, 2.5, 11, 5],
             "circle-color": [

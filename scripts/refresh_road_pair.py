@@ -1,4 +1,5 @@
 """Finish a refresh in the CI checkout. Only the following gate may authorize publication."""
+import datetime as dt
 import hashlib
 import json
 import math
@@ -7,7 +8,8 @@ import subprocess
 from shapely.geometry import shape
 
 from pipeline import road_exposure as road
-from realtime.current_risk import WINDOW_H24, WINDOW_H72, _band
+from realtime.current_risk import (AOI_BBOX, BAND_DEFINITION_SOURCE, CONTEXT_BANDS, DISCLAIMER,
+                                   WINDOW_H24, WINDOW_H72, _band)
 from scripts import gate_realtime as gate
 
 FLOOD = "flood_latest.geojson"
@@ -69,27 +71,80 @@ def validate_pair(data, *, legacy):
     return meta["as_of"]
 
 
-def validate_rain(data):
+def _rain_time(raw):
+    # Newly generated artifacts use the exporter’s exact UTC seconds format.
+    value = dt.datetime.strptime(raw, "%Y-%m-%dT%H:%M:%SZ")
+    if value.strftime("%Y-%m-%dT%H:%M:%SZ") != raw:
+        raise ValueError("Invalid IMERG UTC timestamp")
+    return value.replace(tzinfo=dt.timezone.utc)
+
+
+def _number(value):
+    return type(value) in (float, int) and math.isfinite(value)
+
+
+def validate_rain(data, *, rainfall_only=True):
     report = gate.Report()
-    gate.gate_risk(data / RAIN, report, 24, True)
+    gate.gate_risk(data / RAIN, report, 24, strict_stale=rainfall_only)
     rain = json.loads((data / RAIN).read_bytes())
-    if report.fail or rain["_meta"]["scan_status"] != "ok":
-        raise ValueError("Rainfall-only refresh requires a fresh valid IMERG observation")
+    if report.fail:
+        raise ValueError("Invalid regenerated rainfall layer")
     meta = rain["_meta"]
-    if (gate._parse_as_of(meta["as_of"]) > gate._now()
-            or meta["windows"] != {"h24": WINDOW_H24, "h72": WINDOW_H72}
-            or meta["imerg_slices"]["h24"] < 24 or meta["imerg_slices"]["h72"] < 72):
-        raise ValueError("Invalid IMERG observation time or accumulation windows")
+    if meta["scan_status"] != "ok":
+        if not rainfall_only:  # gate_risk already checked honest-empty status and feature count.
+            return
+        raise ValueError("Rainfall-only refresh requires a usable observation")
+
+    as_of = _rain_time(meta["as_of"])
+    generated = _rain_time(meta["generated_at"])
+    if (not as_of + dt.timedelta(minutes=30) <= generated <= gate._now()
+            or as_of.minute not in (0, 30) or as_of.second
+            or meta["disclaimer"] != DISCLAIMER.format(as_of=meta["as_of"])
+            or meta["context_bands"] != CONTEXT_BANDS
+            or meta["band_definition_source"] != BAND_DEFINITION_SOURCE
+            or meta["source"] != "NASA GPM IMERG V07"
+            or meta["aoi"]["bbox"] != AOI_BBOX or type(meta["feature_count"]) is not int
+            or meta["windows"] != {"h24": WINDOW_H24, "h72": WINDOW_H72}):
+        raise ValueError("Invalid IMERG observation metadata")
+
+    complete = meta["imerg_complete"]
+    counts = meta["imerg_slices"]
+    keys = {"h24", "h72"}
+    if set(complete) != keys or set(counts) != keys:
+        raise ValueError("Missing IMERG coverage metadata")
+    for key, hours in meta["windows"].items():
+        if (type(hours) is not int or type(complete[key]) is not bool
+                or type(counts[key]) is not int or counts[key] < 0
+                or (complete[key] and counts[key] != 2 * hours)):
+            raise ValueError("Invalid IMERG window coverage")
+    if counts["h24"] > counts["h72"] or (complete["h72"] and not complete["h24"]):
+        raise ValueError("Inconsistent nested IMERG windows")
+
+    usable = False
+    west, south, east, north = AOI_BBOX
     for feature in rain["features"]:
-        geom = shape(feature["geometry"])
+        geom = feature["geometry"]
+        coords = geom["coordinates"]
+        if (feature["type"] != "Feature" or geom["type"] != "Point"
+                or not isinstance(coords, list) or len(coords) != 2
+                or not all(_number(v) for v in coords)
+                or not (west <= coords[0] <= east and south <= coords[1] <= north)):
+            raise ValueError("Invalid IMERG sample geometry")
         props = feature["properties"]
-        values = (props["rain_mm_24h"], props["rain_mm_72h"])
-        if (feature.get("type") != "Feature" or geom.geom_type != "Point" or geom.is_empty or not geom.is_valid
-                or any(type(x) not in (float, int) or not math.isfinite(x) or x < 0 for x in values)
-                or not (-180 <= geom.x <= 180 and -90 <= geom.y <= 90)
-                or not 0 <= props["prone_score"] <= 1
-                or props["context_flag"] != _band(values[0])):
-            raise ValueError("Invalid IMERG sample")
+        for key, field in (("h24", "rain_mm_24h"), ("h72", "rain_mm_72h")):
+            value = props[field]
+            if value is not None:
+                if not complete[key] or not _number(value) or value < 0:
+                    raise ValueError("Invalid IMERG accumulation")
+                usable = True
+        mm24, mm72 = props["rain_mm_24h"], props["rain_mm_72h"]
+        if mm24 is not None and mm72 is not None and mm72 < mm24:
+            raise ValueError("72-hour IMERG accumulation is below its nested 24-hour total")
+        if (not _number(props["prone_score"]) or not 0 <= props["prone_score"] <= 1
+                or props["context_flag"] != (_band(mm24) if mm24 is not None else None)):
+            raise ValueError("Invalid IMERG sample properties")
+    if not usable:
+        raise ValueError("No usable IMERG measurements")
 
 
 def main():
@@ -108,6 +163,7 @@ def main():
               "only IMERG is eligible to advance after the full gate.")
     else:
         validate_pair(data, legacy=False)
+        validate_rain(data, rainfall_only=False)
 
 
 if __name__ == "__main__":

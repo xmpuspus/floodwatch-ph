@@ -46,22 +46,23 @@ def latest_imerg_time(ee, aoi):
 
 
 def accumulation_image(ee, aoi, end_dt, hours):
-    """Accumulated rainfall (mm) image over a window ending at end_dt.
+    """Return (mm image or None, slice count) for the latest full window.
 
-    Returns (ee.Image single-band 'mm', n_images:int). Image may have 0 bands /
-    be empty if no IMERG slices fall in the window; callers must guard.
+    end_dt is the published as_of: the UTC start of the last available
+    half-hour interval. Include that interval, so the exclusive right edge
+    is as_of + 30 minutes. Generation time never enters this calculation.
     """
-    start_dt = end_dt - _dt.timedelta(hours=hours)
-    # +1 min so the end-inclusive slice is captured.
-    col = (
-        ee.ImageCollection(IMERG_COLLECTION)
-        .filterBounds(aoi)
-        .filterDate(
-            start_dt.isoformat(),
-            (end_dt + _dt.timedelta(minutes=1)).isoformat(),
-        )
-        .select(IMERG_BAND)
-    )
-    n = col.size().getInfo()
-    acc = col.sum().multiply(IMERG_SLICE_HOURS).rename("mm").clip(aoi)
-    return acc, n
+    step = _dt.timedelta(minutes=30)
+    stop = end_dt + step
+    start = stop - _dt.timedelta(hours=hours)
+    expected = 2 * hours
+    col = (ee.ImageCollection(IMERG_COLLECTION).filterBounds(aoi)
+           .filterDate(start.isoformat(), stop.isoformat()).select(IMERG_BAND))
+    times = col.aggregate_array("system:time_start").getInfo()
+    first_ms = int(start.timestamp() * 1000)
+    step_ms = 1800000
+    slots = range(first_ms, first_ms + expected * step_ms, step_ms)
+    if first_ms % step_ms or sorted(times) != list(slots):
+        return None, len(times)
+    total = col.sum().multiply(IMERG_SLICE_HOURS)
+    return total.updateMask(col.count().eq(expected)).rename("mm").clip(aoi), len(times)
