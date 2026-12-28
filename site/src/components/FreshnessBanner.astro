@@ -25,7 +25,6 @@ const { variant = "site" } = Astro.props;
 ---
 
 <aside
-  id="fw-freshness"
   class="fw-freshness"
   role="region"
   aria-label="Data freshness and what this shows"
@@ -35,10 +34,10 @@ const { variant = "site" } = Astro.props;
     <div class="flex items-start gap-3">
       <span aria-hidden="true" class="fw-fresh-mark">i</span>
       <div class="text-[13px] leading-relaxed text-ink-900">
-        <p id="fw-fresh-line" class="font-medium">
+        <p data-fw-fresh-line class="font-medium">
           Reading what this map shows and when it was observed...
         </p>
-        <p id="fw-fresh-detail" class="text-ink-700 mt-1"></p>
+        <p data-fw-fresh-detail class="text-ink-700 mt-1"></p>
         <p class="text-ink-500 mt-1 text-[12px]">
           Not a forecast. For live conditions, warnings, and routing during an
           active flood, use PAGASA
@@ -55,8 +54,6 @@ const { variant = "site" } = Astro.props;
   // All copy here is the audit-approved freshness wording (copy-audit crack d),
   // with em-dashes normalised to commas/parentheses per the global rule,
   // meaning preserved exactly. Dates are interpolated from _meta, never typed.
-  const $ = (id: string) => document.getElementById(id);
-
   async function getMeta(url: string): Promise<any | null> {
     try {
       const r = await fetch(url);
@@ -126,11 +123,8 @@ const { variant = "site" } = Astro.props;
   }
 
   (async () => {
-    const root = $("fw-freshness") as HTMLElement | null;
-    const lineEl = $("fw-fresh-line");
-    const detEl = $("fw-fresh-detail");
-    if (!root || !lineEl || !detEl) return;
-    const variant = root.dataset.variant ?? "site";
+    const banners = document.querySelectorAll<HTMLElement>(".fw-freshness");
+    if (!banners.length) return;
 
     const [s1, rain, rainNow] = await Promise.all([
       getMeta("/data/flood_latest_meta.json"),
@@ -185,39 +179,45 @@ const { variant = "site" } = Astro.props;
           "Satellite rainfall estimate, not a gauge reading and not a forecast."
         : "Rainfall context (GPM IMERG accumulation) is unavailable for the most recent window.";
 
-    if (variant === "now") {
-      lineEl.textContent =
-        "Rainfall and expressway context, source RainViewer / PAGASA, not " +
-        "produced by FloodWatch. Most recent observed pass, lagged. Not a " +
-        "live feed and not a forecast.";
-      detEl.textContent =
-        latestLine + " " + rainLine + (rainContext ? " " + rainContext : "");
-    } else if (variant === "carina") {
-      lineEl.textContent =
-        "This map shows a 2024 historical demonstration (Super Typhoon Carina, July to August 2024), not current conditions.";
-      detEl.textContent =
-        "The Sentinel-1 SAR passes shown are the demo's 2024-07 and 2024-08 Carina acquisitions. " +
-        "Sentinel-1 has a ~6-day revisit (Sentinel-1A + Sentinel-1C, restored ~May 2025) with ~24 h product latency; this is observed satellite data for that window, not a live feed and not a forecast. " +
-        "Rainfall and expressway context (RainViewer / PAGASA) is on the second tab. " +
-        latestLine;
-    } else {
-      // compact site-wide line: the open reproducible record, not a live
-      // feed. Rain is context, never the lead.
-      lineEl.textContent =
-        "FloodWatch shows observed satellite data on dated passes, plus a " +
-        "2024 historical demonstration. The open reproducible record, not a " +
-        "live feed and never a forecast.";
-      detEl.innerHTML =
-        latestLine +
-        ' <a href="/map" class="no-underline text-accent-steel">Open the hazard-gap map and the 2024 demonstration</a>.';
-    }
+    for (const root of banners) {
+      const lineEl = root.querySelector("[data-fw-fresh-line]");
+      const detEl = root.querySelector("[data-fw-fresh-detail]");
+      if (!lineEl || !detEl) continue;
+      const variant = root.dataset.variant ?? "site";
+      if (variant === "now") {
+        lineEl.textContent =
+          "Rainfall and expressway context, source RainViewer / PAGASA, not " +
+          "produced by FloodWatch. Most recent observed pass, lagged. Not a " +
+          "live feed and not a forecast.";
+        detEl.textContent =
+          latestLine + " " + rainLine + (rainContext ? " " + rainContext : "");
+      } else if (variant === "carina") {
+        lineEl.textContent =
+          "This map shows a 2024 historical demonstration (Super Typhoon Carina, July to August 2024), not current conditions.";
+        detEl.textContent =
+          "The Sentinel-1 SAR passes shown are the demo's 2024-07 and 2024-08 Carina acquisitions. " +
+          "Sentinel-1 has a ~6-day revisit (Sentinel-1A + Sentinel-1C, restored ~May 2025) with ~24 h product latency; this is observed satellite data for that window, not a live feed and not a forecast. " +
+          "Rainfall and expressway context (RainViewer / PAGASA) is on the second tab. " +
+          latestLine;
+      } else {
+        // compact site-wide line: the open reproducible record, not a live
+        // feed. Rain is context, never the lead.
+        lineEl.textContent =
+          "FloodWatch shows observed satellite data on dated passes, plus a " +
+          "2024 historical demonstration. The open reproducible record, not a " +
+          "live feed and never a forecast.";
+        detEl.innerHTML =
+          latestLine +
+          ' <a href="/map" class="no-underline text-accent-steel">Open the hazard-gap map and the 2024 demonstration</a>.';
+      }
 
-    // Escalate the visual state when no usable observation exists, so the
-    // strip never looks like a calm "all clear" while a pass was withheld.
-    const degraded =
-      !(s1Status === "ok") &&
-      !(s1Status === "unknown" && variant === "carina");
-    root.classList.add(degraded ? "is-degraded" : "is-observed");
+      // Escalate the visual state when no usable observation exists, so the
+      // strip never looks like a calm "all clear" while a pass was withheld.
+      const degraded =
+        !(s1Status === "ok") &&
+        !(s1Status === "unknown" && variant === "carina");
+      root.classList.add(degraded ? "is-degraded" : "is-observed");
+    }
   })();
 </script>
 
