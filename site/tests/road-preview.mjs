@@ -105,6 +105,26 @@ try {
         await toggle.uncheck();
         assert.equal(await page.evaluate(() => window.__fwMap.getLayoutProperty("now-roads-line","visibility")), "none");
       }
+      if (mode === "matched") {
+        // Reopen the same dated fixture in a browser without WebGL contexts.
+        await page.addInitScript(() => {
+          const getContext = HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext = function (type, ...options) {
+            if (["webgl", "webgl2", "experimental-webgl"].includes(type)) return null;
+            return getContext.call(this, type, ...options);
+          };
+        });
+        await page.reload();
+        await page.locator("#view-now").click();
+        await page.locator("#now-map").getByText("Could not display the interactive map.", {exact:true}).waitFor();
+        await callout("#now-expressway-line", false, date);
+        assert.equal(await page.locator("#now-asof-roads").innerText(), date);
+        const cards = page.locator("#now-expressway-grid > div");
+        assert.equal(await cards.count(), 2);
+        await cards.filter({hasText:"SLEX"}).waitFor();
+        await cards.filter({hasText:"NLEX"}).waitFor();
+        assert.doesNotMatch(await page.locator("#panel-now").innerText(), /Could not load the Expressway watch data/i);
+      }
       console.log("Passed generated home and corridor:", mode);
     } finally { await context.close(); }
   }
