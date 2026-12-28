@@ -39,6 +39,10 @@ try {
         if (/^https:\/\/[abc]\.tile\.openstreetmap\.org\/\d+\/\d+\/\d+\.png$/.test(url.href)) {
           return route.fulfill({contentType:"image/png", body:tile, headers:{"access-control-allow-origin":"*"}});
         }
+        if (url.origin === origin && url.pathname === "/data/flood_latest_meta.json") {
+          if (mode === "missing") return route.fulfill({status:404});
+          return route.fulfill({json:{scan_status: mode === "mismatched" ? "no_usable_pass" : "ok", as_of:date}});
+        }
         if (url.origin !== origin) return route.abort();
         if (url.pathname === roadPath && mode === "missing") return route.fulfill({status: 404});
         if (url.pathname === roadPath) {
@@ -70,6 +74,20 @@ try {
       if (mode === "missing") assert.equal(clock, "");
       else assert.ok(clock.includes(homeDate));
       await page.getByRole("link", {name: /Open the rainfall \+ expressway context tab/i}).click();
+      const historical = page.locator("#panel-carina .fw-freshness");
+      await historical.getByText(/This map shows a 2024 historical demonstration/).waitFor();
+      const historicalText = await historical.innerText();
+      await page.locator("#view-now").click();
+      const current = page.locator("#panel-now .fw-freshness");
+      await current.getByText(/Most recent observed pass, lagged/).waitFor();
+      assert.match(await current.innerText(), /GPM IMERG accumulation as of 2018-04-11 08:00 PHT/);
+      if (mode === "missing" || mode === "mismatched") {
+        assert.match(await current.innerText(), /No recent observed extent is available/);
+      } else {
+        assert.ok((await current.innerText()).includes("Latest Sentinel-1 SAR acquisition over the area: " + date));
+      }
+      await page.locator("#view-carina").click();
+      assert.equal(await historical.innerText(), historicalText);
       await page.locator("#view-now").click();
       await callout("#now-expressway-line", mode === "missing" || mode === "mismatched", date);
       const matched = mode === "matched" || mode === "positive";
