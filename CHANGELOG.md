@@ -4,6 +4,8 @@ All notable changes to FloodWatch.PH are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+- Use synthetic observations to test road refreshes when the published rainfall feed is empty.
+
 ## [1.5.0] - 2026-05-18 - Accountability deepening
 
 v1.5 deepens the v1.4.x flood-control accountability layer without changing
