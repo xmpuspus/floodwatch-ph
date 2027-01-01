@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from realtime.current_risk import DISCLAIMER
+from realtime.current_risk import AOI_BBOX, BAND_DEFINITION_SOURCE, CONTEXT_BANDS, DISCLAIMER
 from scripts import refresh_road_pair as refresh
 
 road = refresh.road
@@ -24,7 +24,8 @@ def git(data, *args):
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):
-    source = road.DATA
+    now = dt.datetime(2026, 12, 25, 4, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(refresh.gate, "_now", lambda: now)
     monkeypatch.setattr(road, "DATA", tmp_path)
     monkeypatch.setattr(road, "HERE", tmp_path / "pipeline")
     monkeypatch.setattr(road, "FLOOD_PATH", tmp_path / refresh.FLOOD)
@@ -35,19 +36,37 @@ def data(tmp_path, monkeypatch):
            "geometry": [{"lon": 121, "lat": 14.1}, {"lon": 121, "lat": 14.2}]}
     monkeypatch.setattr(road.requests, "post", Mock(return_value=Mock(
         status_code=200, json=lambda: {"elements": [way]})))
-    for name in (refresh.FLOOD, refresh.RAIN):
-        layer = json.loads((source / name).read_bytes())
-        layer["features"] = layer["features"][:1]
-        layer["_meta"]["feature_count"] = 1
-        (tmp_path / name).write_text(json.dumps(layer))
-        if name == refresh.FLOOD:
-            (tmp_path / refresh.META).write_text(json.dumps(layer["_meta"]))
+    flood_meta = {
+        "event": "fixture", "role": "observed", "permanent_water_masked": True,
+        "scan_status": "ok", "as_of": "2026-12-24", "generated_at": "2026-12-24T12:00:00Z",
+        "feature_count": 1, "s1_scene_ids": ["fixture-scene"], "observed_not_forecast": True,
+        "disclaimer": "Synthetic observation.",
+    }
+    polygon = [[121, 14.1], [121.01, 14.1], [121, 14.11], [121, 14.1]]
+    flood = {"type": "FeatureCollection", "_meta": flood_meta, "features": [
+        {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [polygon]},
+         "properties": {}},
+    ]}
+    road.FLOOD_PATH.write_text(json.dumps(flood))
+    (tmp_path / refresh.META).write_text(json.dumps(flood_meta))
+    prior = "2026-12-24T03:00:00Z"
+    rain = {"type": "FeatureCollection", "_meta": {
+        "source": "NASA GPM IMERG V07", "as_of": prior, "generated_at": "2026-12-24T04:00:00Z",
+        "feature_count": 1, "scan_status": "ok", "disclaimer": DISCLAIMER.format(as_of=prior),
+        "context_bands": CONTEXT_BANDS, "band_definition_source": BAND_DEFINITION_SOURCE,
+        "aoi": {"bbox": AOI_BBOX}, "windows": {"h24": 24, "h72": 72},
+        "imerg_complete": {"h24": True, "h72": True}, "imerg_slices": {"h24": 48, "h72": 144},
+    }, "features": [
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [121, 14.1]},
+         "properties": {"prone_score": 0.8, "rain_mm_24h": 1, "rain_mm_72h": 2,
+                        "context_flag": "none"}},
+    ]}
+    (tmp_path / refresh.RAIN).write_text(json.dumps(rain))
     road.run(refresh_osm=True)  # Establish the previously committed fixture.
     git(tmp_path, "init", "-q")
     git(tmp_path, "add", "--", *PAIR, refresh.RAIN)
     git(tmp_path, "commit", "-qm", "fixture")
     rain = json.loads((tmp_path / refresh.RAIN).read_bytes())
-    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     last = now.replace(minute=0, second=0) - dt.timedelta(hours=1)
     rain["_meta"].update(as_of=last.strftime("%Y-%m-%dT%H:%M:%SZ"),
                          generated_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -69,6 +88,25 @@ def test_recompute_same_date(data):
     assert roads["_meta"]["flood_sha256"] == hashlib.sha256(road.FLOOD_PATH.read_bytes()).hexdigest()
     assert roads["features"][0]["properties"]["osm_id"] == 1
     assert git(data, "diff", "--name-only", "--", refresh.ROADS).strip()
+
+
+@pytest.mark.parametrize("outage", [False, True])
+def test_empty_rain_requires_successful_road_refresh(data, outage):
+    path = data / refresh.RAIN
+    rain = json.loads(path.read_bytes())
+    rain["features"] = []
+    rain["_meta"].update(scan_status="low_confidence", feature_count=0,
+                         imerg_complete={"h24": False, "h72": False},
+                         imerg_slices={"h24": 47, "h72": 143})
+    path.write_text(json.dumps(rain))
+    if outage:
+        road.requests.post.return_value = Mock(status_code=502)
+        with pytest.raises(ValueError, match="requires a usable observation"):
+            refresh.main()
+    else:
+        refresh.main()
+        assert git(data, "diff", "--name-only", "--", refresh.ROADS).strip()
+    assert json.loads(path.read_bytes()) == rain
 
 
 def test_outage_preserves_only_new_rain(data, capsys):
