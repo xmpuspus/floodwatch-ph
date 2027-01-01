@@ -12,6 +12,7 @@ to ~1 day).
 from __future__ import annotations
 
 import datetime as _dt
+import sys
 
 # Greater Metro Manila + Central Luzon, the SLEX/NLEX expressway corridor band:
 # NCR, Bulacan, Pampanga, Rizal, Laguna, Cavite, Bataan.
@@ -63,6 +64,15 @@ def accumulation_image(ee, aoi, end_dt, hours):
     step_ms = 1800000
     slots = range(first_ms, first_ms + expected * step_ms, step_ms)
     if first_ms % step_ms or sorted(times) != list(slots):
+        observed = set(times)
+        required = set(slots)
+        # Count repeated images separately from distinct unexpected positions.
+        print(
+            f"IMERG {hours}h rejected: expected={expected} actual={len(times)} "
+            f"missing={len(required - observed)} duplicates={len(times) - len(observed)} "
+            f"unexpected={len(observed - required)} unaligned_end={int(bool(first_ms % step_ms))}",
+            file=sys.stderr,
+        )
         return None, len(times)
     total = col.sum().multiply(IMERG_SLICE_HOURS)
     return total.updateMask(col.count().eq(expected)).rename("mm").clip(aoi), len(times)

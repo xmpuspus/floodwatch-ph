@@ -4,6 +4,8 @@ All notable changes to FloodWatch.PH are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+- Report interval counts and alignment when an IMERG rainfall window is rejected.
+
 ## [1.5.0] - 2026-05-18 - Accountability deepening
 
 v1.5 deepens the v1.4.x flood-control accountability layer without changing

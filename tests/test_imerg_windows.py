@@ -1,5 +1,7 @@
 """Offline IMERG fixtures. Each synthetic image has one rate per pixel."""
+from contextlib import redirect_stderr, redirect_stdout
 import datetime as dt
+import io
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -89,6 +91,41 @@ def accumulate(rows, hours):
 
 
 class WindowTests(unittest.TestCase):
+    def test_window_diagnostics(self):
+        for hours in (24, 72):
+            n = 2 * hours
+            for case, missing, duplicates, unexpected in (
+                ("valid", 0, 0, 0), ("gap", 1, 0, 0), ("duplicate", 1, 1, 0),
+                ("off_grid", 1, 0, 1), ("repeated_off_grid", 2, 1, 1),
+                ("unaligned", 0, 0, 0),
+            ):
+                with self.subTest(hours=hours, case=case):
+                    end = END + (dt.timedelta(minutes=1) if case == "unaligned" else dt.timedelta())
+                    rows = [(end - i * STEP, [0]) for i in range(n)]
+                    if case == "gap":
+                        rows.pop()
+                    elif case == "duplicate":
+                        rows[-1] = rows[-2]
+                    elif case in ("off_grid", "repeated_off_grid"):
+                        rows[-1] = (rows[-1][0] + dt.timedelta(minutes=1), [0])
+                        if case == "repeated_off_grid":
+                            rows[-2] = rows[-1]
+                    ee = SimpleNamespace(ImageCollection=lambda _: Collection(rows))
+                    stderr, stdout = io.StringIO(), io.StringIO()
+                    with redirect_stderr(stderr), redirect_stdout(stdout):
+                        image, count = gpm.accumulation_image(ee, None, end, hours)
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertEqual(count, len(rows))
+                    if case == "valid":
+                        self.assertEqual(image.pixels, [0])
+                        self.assertEqual(stderr.getvalue(), "")
+                    else:
+                        self.assertIsNone(image)
+                        self.assertEqual(stderr.getvalue(),
+                            f"IMERG {hours}h rejected: expected={n} actual={count} "
+                            f"missing={missing} duplicates={duplicates} unexpected={unexpected} "
+                            f"unaligned_end={int(case == 'unaligned')}\n")
+
     def check_complete_window(self, hours):
         # as_of names the START of the final available half-hour slice.
         rows = [(END-i*STEP, [1, 0, 1, 0]) for i in range(2*hours+1)]
