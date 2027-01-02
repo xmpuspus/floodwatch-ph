@@ -1,13 +1,14 @@
 import { defineConfig } from "astro/config";
-import tailwind from "@astrojs/tailwind";
-import mdx from "@astrojs/mdx";
+import tailwind from "tailwindcss";
+import autoprefixer from "autoprefixer";
 import sitemap from "@astrojs/sitemap";
 
 export default defineConfig({
   site: "https://floodwatch.ph",
-  integrations: [tailwind(), mdx(), sitemap()],
+  integrations: [sitemap()],
   output: "static",
   vite: {
+    css: { postcss: { plugins: [tailwind(), autoprefixer()] } },
     ssr: {
       noExternal: ["maplibre-gl"],
     },
