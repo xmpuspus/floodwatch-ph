@@ -521,12 +521,9 @@ const sliderDates: string[] = carina.event_dates;
       map.setPaintProperty("flood-line", "line-opacity-transition", { duration: 650, delay: 0 });
 
       map.fitBounds([[120.5, 14.4], [121.4, 15.3]], { padding: 30, animate: false, maxZoom: 11 });
-      // Dedicated Carina-view handle so QA can introspect the historical-demo
-      // map deterministically. The global __fwMap/__fwReady contract belongs
-      // to the default Now view (NowView sets it); both maps setting the
-      // global raced, leaving __fwMap pointed at whichever loaded last.
+      // Carina supplies the default handle until the expressway map initializes.
       (window as unknown as Record<string, unknown>)["__fwCarinaMap"] = map;
-      (window as unknown as Record<string, unknown>)["__fwMap"] = map;
+      (window as unknown as Record<string, unknown>)["__fwMap"] ??= map;
       const loading = document.getElementById("map-loading");
       if (loading) loading.style.display = "none";
       // Readiness flag: true once basemap tiles + overlays have painted.
