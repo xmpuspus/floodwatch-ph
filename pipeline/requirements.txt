@@ -4,5 +4,5 @@
 earthengine-api==1.7.26
 numpy==1.26.4
 shapely==2.0.6
-requests==2.32.3
+requests==2.34.2
 pyproj==3.6.1
