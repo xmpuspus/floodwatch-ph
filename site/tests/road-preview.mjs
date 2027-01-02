@@ -34,8 +34,14 @@ try {
   for (const mode of ["matched", "positive", "missing", "mismatched"]) {
     const context = await browser.newContext({serviceWorkers: "block"});
     try {
+      // Hold one historical asset so the missing-road case finishes Carina last.
+      let releaseCarina;
+      const carinaGate = new Promise(resolve => { releaseCarina = resolve; });
       await context.route("**/*", route => {
         const url = new URL(route.request().url());
+        if (mode === "missing" && url.origin === origin && url.pathname === "/data/flood_carina_2024.geojson") {
+          return carinaGate.then(() => route.continue());
+        }
         if (/^https:\/\/[abc]\.tile\.openstreetmap\.org\/\d+\/\d+\/\d+\.png$/.test(url.href)) {
           return route.fulfill({contentType:"image/png", body:tile, headers:{"access-control-allow-origin":"*"}});
         }
@@ -77,6 +83,10 @@ try {
       const historical = page.locator("#panel-carina .fw-freshness");
       await historical.getByText(/This map shows a 2024 historical demonstration/).waitFor();
       const historicalText = await historical.innerText();
+      if (mode === "matched") {
+        await page.waitForFunction(() => window.__fwReady && window.__fwMap === window.__fwCarinaMap
+          && window.__fwCarinaMap?.getLayer("flood-fill"));
+      }
       await page.locator("#view-now").click();
       const current = page.locator("#panel-now .fw-freshness");
       await current.getByText(/Most recent observed pass, lagged/).waitFor();
@@ -86,7 +96,15 @@ try {
       } else {
         assert.ok((await current.innerText()).includes("Latest Sentinel-1 SAR acquisition over the area: " + date));
       }
+      if (mode === "missing") {
+        await page.waitForFunction(() => window.__fwNowReady && window.__fwMap?.getLayer("now-flood-fill"));
+        releaseCarina();
+      }
       await page.locator("#view-carina").click();
+      if (mode === "missing") {
+        await page.waitForFunction(() => window.__fwCarinaMap?.getLayer("flood-fill"));
+        assert.equal(await page.evaluate(() => !!window.__fwMap?.getLayer("now-flood-fill")), true);
+      }
       assert.equal(await historical.innerText(), historicalText);
       await page.locator("#view-now").click();
       await callout("#now-expressway-line", mode === "missing" || mode === "mismatched", date);
