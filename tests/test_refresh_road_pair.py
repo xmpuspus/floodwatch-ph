@@ -1,5 +1,6 @@
 """Exercise the workflow entry point with a throwaway Git checkout and local feeds."""
 import datetime as dt
+import errno
 import hashlib
 import json
 import runpy
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from realtime.current_risk import AOI_BBOX, BAND_DEFINITION_SOURCE, CONTEXT_BANDS, DISCLAIMER
 from scripts import refresh_road_pair as refresh
@@ -279,3 +281,44 @@ def test_invalid_partial_payload(data, fault):
     path.write_text("{" if fault == "malformed" else json.dumps(artifact))
     with pytest.raises((ValueError, KeyError)):
         refresh.validate_rain(data)
+
+
+def connect_failure(code, wrapper=road.requests.ConnectionError):
+    failure = NewConnectionError(None, "fixture")
+    failure.__cause__ = OSError(code, "fixture")
+    return wrapper(MaxRetryError(None, "/fixture", failure))
+
+
+@pytest.mark.parametrize("exhaust", [False, True])
+def test_network_unreachable_rotates(data, exhaust):
+    post = road.requests.post
+    post.reset_mock()
+    failures = [connect_failure(errno.ENETUNREACH) for _ in range(4 if exhaust else 1)]
+    post.side_effect = failures if exhaust else failures + [post.return_value]
+    refresh.main()
+    assert [call.args[0] for call in post.call_args_list] == [
+        road.OVERPASS_ENDPOINTS[i % len(road.OVERPASS_ENDPOINTS)]
+        for i in range(4 if exhaust else 2)
+    ]
+    if exhaust:
+        assert git(data, "diff", "--name-only").decode().splitlines() == [refresh.RAIN]
+        for name in PAIR:
+            assert (data / name).read_bytes() == git(data, "show", "HEAD:" + name)
+    else:
+        refresh.validate_pair(data, legacy=False)
+
+
+@pytest.mark.parametrize("error", [
+    connect_failure(errno.EACCES),
+    connect_failure(errno.ENETUNREACH, road.requests.exceptions.SSLError),
+    connect_failure(errno.ENETUNREACH, road.requests.exceptions.ProxyError),
+    road.requests.ConnectionError("fixture"),
+])
+def test_other_connection_failures_are_terminal(data, error):
+    post = road.requests.post
+    post.reset_mock()
+    post.side_effect = error
+    with pytest.raises(type(error)) as caught:
+        refresh.main()
+    assert caught.value is error
+    assert post.call_count == 1

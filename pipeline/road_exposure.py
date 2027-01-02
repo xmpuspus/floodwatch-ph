@@ -81,6 +81,7 @@ _meta {
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import math
@@ -90,6 +91,7 @@ import time
 from pathlib import Path
 
 import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 from pyproj import Transformer
 from shapely.geometry import (
     LineString,
@@ -170,6 +172,17 @@ def _fetch_overpass(bbox: list[float]) -> dict:
             )
         except requests.Timeout:
             reason = "request timed out"
+        except requests.ConnectionError as exc:
+            retry = exc.args[0] if exc.args else None
+            if type(exc) is not requests.ConnectionError or not isinstance(retry, MaxRetryError):
+                raise
+            reason_error = retry.reason
+            if not isinstance(reason_error, NewConnectionError):
+                raise
+            cause = reason_error.__cause__
+            if not isinstance(cause, OSError) or cause.errno != errno.ENETUNREACH:
+                raise
+            reason = "network unreachable"
         else:
             if r.status_code == 200:
                 try:
